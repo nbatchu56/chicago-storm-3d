@@ -53,6 +53,7 @@ body.kiosk #play, body.kiosk #timeline #scrub { pointer-events: auto; }   /* pla
 body.kiosk #vsbox { order: -1; }
 #kfade { position: absolute; inset: 0; background: #05080b; opacity: 0; pointer-events: none; z-index: 1; }   /* the Outlook leads with the forces and the paddling light */
 body.kiosk canvas#gl, body.kiosk #bar, body.kiosk #timeline, body.kiosk #hud { pointer-events: none; } body.kiosk #timeline .track { pointer-events: none; }
+body.autocam #labels { display: none; }   /* the auto view is a film of the water: no place names over the skyline */
 body.kiosk #hud .sub { font: 500 13px/1.2 var(--font-ui); color: var(--muted); margin: -2px 0 6px; letter-spacing: .01em; }
 #hud { top: calc(var(--gut) + env(safe-area-inset-top, 0px)); left: calc(var(--gut) + env(safe-area-inset-left, 0px)); padding: 12px 14px; width: min(330px, calc(100vw - 2 * var(--gut))); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 #hud h1 { margin: 0; font-size: 20px; font-weight: 700; } #hud h1 .lk { color: #05a0cb; } #hud h1 .vw { color: #90c841; }   /* Lake = water, View = air */
@@ -5411,21 +5412,29 @@ function autoPick(kind, C, sun, at) {
   return best; }
 const autoOffshore = (C) => C.wind > 3.5 && rayFetchKm(AUTO.anchor[0], AUTO.anchor[1], C.dir) < 1;   // the wind comes off the land here
 const AUTO_LABEL = { eye: "Paddler's eye", low: "Low drone", high: "Drone" };
-function autoNext(now) {   // the next shot: kinds rotate through this hour's list; each lasts its share of a third of the loop
+function autoNext(now) {   // the next shot: kinds rotate through this hour's list; 5-8 s each (~5-7 h of the forecast)
   const C = COND; if (!C || !MAP.ok) return;
-  const kinds = autoShotKinds(C), [kind, share] = kinds[AUTO.n % kinds.length]; AUTO.n++;
+  const K = S.kiosk, loop = (K.loopSec || 15) * 1000, total = (K.plan && K.plan.total) || loop, el = K.el || 0;
+  // the clock runs ~an hour a second, so the light is judged at the shot's middle, not its first frame: a drone shot
+  // that starts at dusk would end over black water
+  const mid = (d) => solar(new Date(K.plan ? kioskTime(K, Math.min(el + d / 2, total)) : S.t));
+  let kinds = autoShotKinds(C), [kind, share] = kinds[AUTO.n % kinds.length]; AUTO.n++;
+  let dur = clamp(loop * share * 0.6, 5000, 8000);
+  const rem = total - el; if (rem - dur < 4000) dur = Math.max(rem, 2500);   // the last shot of the loop ends on the seam's fade
+  if (kind !== "eye" && mid(dur).el < -6) kind = "low";                       // at night: low, the lights on the horizon
   const sun = C.sun || solar(new Date(S.t)), b = autoPick(kind, C, sun); if (!b) return;
-  const loop = (S.kiosk.loopSec || 15) * 1000, dur = clamp(loop * share * 1.2, 6000, 14000);
   const alt = kind === "eye" ? 0.00175 : kind === "low" ? 0.012 : clamp(0.04 + 0.015 * (C.wind || 0) / 5, 0.04, 0.07);
   AUTO.shot = { kind, x: b.x, y: b.y, px: b.x, py: b.y, hdg: b.hdg, tgt: b.hdg, alt, dur, side: AUTO.n % 2 ? 1 : -1,
     pitch: autoPitch(kind, sun), aimAt: now, last: now };
-  AUTO.start = now; autoCaption(b.why);
+  AUTO.start = now; AUTO.el = el; autoCaption(b.why);
 }
 // the angle down to what the shot is about: the water close by in daylight, the lights on the horizon at night
 const autoPitch = (kind, sun) => { const night = clamp((-(sun ? sun.el : 0) - 2) / 6, 0, 1);
   return kind === "eye" ? -10 + 6 * night : kind === "low" ? -9 + 6 * night : -30; };
 function autoCaption(why) { const A = AUTO.shot, w = why[0] || (A.kind === "eye" ? "the water around you" : "the water off the harbor mouth");
-  if (w === A.why) return; A.why = w; const sub = $("#hud .sub"); if (sub) sub.textContent = `${S.kiosk.name} · ${AUTO_LABEL[A.kind]}: ${w}`; }
+  // the re-aims (every 0.7 s) may name a new subject: the line changes only once that has held for 2 s, so it doesn't flicker
+  const t = performance.now(); if (w === A.why) { A.pend = null; return; } if (A.why) { if (A.pend !== w) { A.pend = w; A.pendAt = t; return; } if (t - A.pendAt < 2000) return; }
+  A.why = w; A.pend = null; const sub = $("#hud .sub"); if (sub) sub.textContent = `${S.kiosk.name} · ${AUTO_LABEL[A.kind]}: ${w}`; }
 // the cards and the timeline cover the bottom of the screen: each shot's subject goes in the middle of what's left, by
 // looking this much further down than the angle to the subject
 function autoLift(fov) { let t = innerHeight;
@@ -5433,7 +5442,7 @@ function autoLift(fov) { let t = innerHeight;
     if (r.height > 0 && r.top > innerHeight * 0.35 && r.top < t) t = r.top; }
   const vis = t / Math.max(innerHeight, 1); return Math.atan((0.5 - vis / 2) * 2 * Math.tan(fov * Math.PI / 360)) * 180 / Math.PI; }
 function autoStep(now) {
-  if (!AUTO.shot || now - AUTO.start >= AUTO.shot.dur) autoNext(now);
+  if (!AUTO.shot || now - AUTO.start >= AUTO.shot.dur || (S.kiosk.el || 0) < (AUTO.el || 0)) autoNext(now);   // and a new shot when the loop starts over
   const A = AUTO.shot; if (!A) return;
   // the clip runs about an hour of forecast a second: the light and the wind change within a shot, so it re-aims every
   // 0.7 s from where it is and turns toward the new heading at up to 10 deg/s
@@ -5448,7 +5457,7 @@ function autoStep(now) {
   if (A.kind === "eye") {   // on the board: the paddle branch below places the eye over the moving water
     const x = A.px + fx * 0.001 * dts * m, y = A.py + fy * 0.001 * dts * m;   // gliding ~1 m/s
     if (maskAt(x, y) !== 0 && autoWater(x, y, A.hdg, 0.005, 0.03) > 0.99) { A.px = x; A.py = y; }   // never onto the wall
-    NAV.move = "paddle"; Object.assign(NAV.pad, { x: A.px, y: A.py, yaw: (A.hdg + m * 9 * Math.sin(u * Math.PI * 2 * 0.8) * A.side + 360) % 360, pitch: A.pitch - A.lift + m * 2 * Math.sin(u * Math.PI * 1.3) });
+    NAV.move = "paddle"; Object.assign(NAV.pad, { x: A.px, y: A.py, yaw: (A.hdg + m * 5 * Math.sin(u * Math.PI * 2 * 0.8) * A.side + 360) % 360, pitch: A.pitch - A.lift + m * 1 * Math.sin(u * Math.PI * 1.3) });
     return; }
   NAV.move = "fly";
   if (A.kind === "low") {   // slide sideways ~1.5 m/s, rising a little
@@ -5460,7 +5469,7 @@ function autoStep(now) {
   camera.position.set(px, A.alt, -py); camera.lookAt(px + Math.sin(a) * Rl, 0, -(py + Math.cos(a) * Rl));
 }
 function autoSet(on) {
-  AUTO.on = !!on && !!S.kiosk; AUTO.shot = null;
+  AUTO.on = !!on && !!S.kiosk; AUTO.shot = null; document.body.classList.toggle("autocam", AUTO.on);
   if (!AUTO.on) { NAV.move = "fly"; if (camera.fov !== 50) { camera.fov = 50; camera.updateProjectionMatrix(); } if (S.kiosk && S.kiosk.view) kioskView(S.kiosk.view);
     const sub = $("#hud .sub"); if (sub && S.kiosk) sub.textContent = S.kiosk.name; } }
 function kioskRefresh() {   // the build is old: ask for a new one, once per build (this only works for the page's owner, signed in to claude.ai)
